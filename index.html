@@ -1,0 +1,1299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScaleChat — System Design Deep Dive</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* ═══════════════════════ RESET & BASE ═══════════════════════ */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0a0e17;
+      --bg-card: #111827;
+      --bg-card-alt: #0f172a;
+      --bg-code: #1e293b;
+      --border: #1e293b;
+      --border-accent: #334155;
+      --text: #e2e8f0;
+      --text-dim: #94a3b8;
+      --text-muted: #64748b;
+      --accent: #38bdf8;
+      --accent2: #818cf8;
+      --accent3: #34d399;
+      --accent4: #fb923c;
+      --accent5: #f472b6;
+      --danger: #ef4444;
+      --teal: #00a884;
+      --green: #25d366;
+      --kafka: #231f20;
+      --redis: #dc382d;
+      --mongo: #47a248;
+      --radius: 16px;
+      --radius-sm: 8px;
+      --shadow: 0 4px 24px rgba(0,0,0,0.3);
+    }
+    html { scroll-behavior: smooth; font-size: 16px; }
+    body {
+      font-family: 'Inter', -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      overflow-x: hidden;
+    }
+    ::selection { background: var(--accent); color: var(--bg); }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: var(--border-accent); border-radius: 3px; }
+
+    /* ═══════════════════════ TYPOGRAPHY ═══════════════════════ */
+    h1, h2, h3, h4, h5 { font-weight: 700; line-height: 1.25; }
+    h1 { font-size: 3rem; letter-spacing: -0.03em; }
+    h2 { font-size: 2rem; letter-spacing: -0.02em; }
+    h3 { font-size: 1.35rem; }
+    h4 { font-size: 1.1rem; }
+    code, .mono { font-family: 'JetBrains Mono', monospace; }
+    a { color: var(--accent); text-decoration: none; transition: color 0.2s; }
+    a:hover { color: var(--accent2); }
+
+    /* ═══════════════════════ LAYOUT ═══════════════════════ */
+    .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+
+    /* ═══════════════════════ HERO ═══════════════════════ */
+    .hero {
+      min-height: 100vh;
+      display: flex; align-items: center; justify-content: center;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .hero::before {
+      content: '';
+      position: absolute; inset: 0;
+      background: radial-gradient(ellipse 80% 50% at 50% -20%, rgba(56,189,248,0.12), transparent),
+                  radial-gradient(ellipse 60% 40% at 80% 80%, rgba(129,140,248,0.08), transparent);
+      pointer-events: none;
+    }
+    .hero-content { position: relative; z-index: 1; }
+    .hero-badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.2);
+      border-radius: 999px; padding: 6px 16px; font-size: 0.8rem;
+      color: var(--accent); margin-bottom: 24px;
+      animation: fadeInUp 0.6s ease-out;
+    }
+    .hero-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent3); animation: pulse-dot 2s infinite; }
+    .hero h1 { animation: fadeInUp 0.6s ease-out 0.1s both; }
+    .hero h1 span { background: linear-gradient(135deg, var(--accent), var(--accent2), var(--accent3)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .hero p { font-size: 1.15rem; color: var(--text-dim); max-width: 600px; margin: 16px auto 0; animation: fadeInUp 0.6s ease-out 0.2s both; }
+    .hero-stack {
+      display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;
+      margin-top: 32px; animation: fadeInUp 0.6s ease-out 0.3s both;
+    }
+    .hero-stack .chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 999px; padding: 6px 14px; font-size: 0.78rem; font-weight: 500;
+    }
+    .hero-stack .chip .c { width: 8px; height: 8px; border-radius: 50%; }
+
+    /* ═══════════════════════ NAV ═══════════════════════ */
+    .toc {
+      position: sticky; top: 0; z-index: 100;
+      background: rgba(10,14,23,0.85); backdrop-filter: blur(20px);
+      border-bottom: 1px solid var(--border);
+      padding: 0 24px;
+    }
+    .toc-inner {
+      max-width: 1100px; margin: 0 auto;
+      display: flex; gap: 4px; overflow-x: auto;
+      padding: 12px 0; -ms-overflow-style: none; scrollbar-width: none;
+    }
+    .toc-inner::-webkit-scrollbar { display: none; }
+    .toc a {
+      color: var(--text-muted); font-size: 0.78rem; font-weight: 500;
+      padding: 6px 12px; border-radius: 6px; white-space: nowrap;
+      transition: all 0.2s;
+    }
+    .toc a:hover, .toc a.active { color: var(--accent); background: rgba(56,189,248,0.08); }
+
+    /* ═══════════════════════ SECTIONS ═══════════════════════ */
+    .section { padding: 80px 0; border-bottom: 1px solid var(--border); }
+    .section:last-child { border-bottom: none; }
+    .section-label {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.12em; color: var(--accent); margin-bottom: 8px;
+    }
+    .section-label .line { width: 24px; height: 1px; background: var(--accent); }
+    .section h2 { margin-bottom: 12px; }
+    .section > .container > p { color: var(--text-dim); max-width: 700px; margin-bottom: 36px; }
+
+    /* ═══════════════════════ CARDS ═══════════════════════ */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 28px;
+      margin-bottom: 20px;
+      transition: border-color 0.3s, box-shadow 0.3s;
+    }
+    .card:hover { border-color: var(--border-accent); box-shadow: var(--shadow); }
+    .card-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+    .card-icon {
+      width: 40px; height: 40px; border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 1.1rem; flex-shrink: 0;
+    }
+    .card h3 { font-size: 1.1rem; }
+    .card p, .card li { color: var(--text-dim); font-size: 0.92rem; }
+    .card ul { list-style: none; padding: 0; }
+    .card li { padding: 4px 0 4px 18px; position: relative; }
+    .card li::before { content: '→'; position: absolute; left: 0; color: var(--accent3); font-weight: 600; }
+
+    /* Grid layouts */
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+
+    /* ═══════════════════════ CODE BLOCKS ═══════════════════════ */
+    .code-block {
+      background: var(--bg-code); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); overflow: hidden; margin: 16px 0;
+    }
+    .code-block .code-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 16px; border-bottom: 1px solid var(--border);
+      font-size: 0.75rem; color: var(--text-muted); font-weight: 600;
+    }
+    .code-block pre {
+      padding: 16px; overflow-x: auto;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.82rem; line-height: 1.65;
+      color: var(--text-dim);
+    }
+    .code-block .kw { color: var(--accent2); }
+    .code-block .fn { color: var(--accent); }
+    .code-block .str { color: var(--accent3); }
+    .code-block .cm { color: var(--text-muted); font-style: italic; }
+    .code-block .num { color: var(--accent4); }
+    .code-block .type { color: var(--accent5); }
+
+    /* ═══════════════════════ FLOW DIAGRAMS (CSS-only) ═══════════════════════ */
+    .flow {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+      gap: 8px; margin: 24px 0;
+    }
+    .flow-node {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 10px 16px; border-radius: var(--radius-sm);
+      font-size: 0.82rem; font-weight: 600; white-space: nowrap;
+      border: 1px solid var(--border);
+    }
+    .flow-arrow { color: var(--text-muted); font-size: 1.2rem; }
+
+    /* ═══════════════════════ TABLES ═══════════════════════ */
+    .table-wrap { overflow-x: auto; margin: 16px 0; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th { background: var(--bg-code); font-weight: 600; text-align: left; padding: 12px 16px; color: var(--text); border-bottom: 1px solid var(--border); }
+    td { padding: 10px 16px; border-bottom: 1px solid var(--border); color: var(--text-dim); }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(56,189,248,0.03); }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600; }
+    .tag-green { background: rgba(52,211,153,0.12); color: var(--accent3); }
+    .tag-blue { background: rgba(56,189,248,0.12); color: var(--accent); }
+    .tag-purple { background: rgba(129,140,248,0.12); color: var(--accent2); }
+    .tag-orange { background: rgba(251,146,60,0.12); color: var(--accent4); }
+    .tag-red { background: rgba(239,68,68,0.12); color: var(--danger); }
+    .tag-pink { background: rgba(244,114,182,0.12); color: var(--accent5); }
+
+    .warn {
+      background: rgba(251,146,60,0.05);
+      border: 1px solid rgba(251,146,60,0.15);
+      border-left: 3px solid var(--accent4);
+      border-radius: var(--radius-sm);
+      padding: 16px 20px; margin: 20px 0;
+    }
+    .warn-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent4); margin-bottom: 6px; }
+
+    /* ═══════════════════════ DIAGRAM IMAGE ═══════════════════════ */
+    .diagram-wrap {
+      border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden; margin: 24px 0; background: #fff;
+    }
+    .diagram-wrap img { width: 100%; display: block; }
+    .diagram-caption { padding: 12px 16px; background: var(--bg-card); border-top: 1px solid var(--border); font-size: 0.8rem; color: var(--text-muted); text-align: center; }
+
+    /* ═══════════════════════ TIMELINE ═══════════════════════ */
+    .timeline { position: relative; padding-left: 32px; margin: 24px 0; }
+    .timeline::before { content: ''; position: absolute; left: 11px; top: 4px; bottom: 4px; width: 2px; background: var(--border); }
+    .timeline-item { position: relative; margin-bottom: 24px; }
+    .timeline-item::before {
+      content: ''; position: absolute; left: -25px; top: 6px;
+      width: 12px; height: 12px; border-radius: 50%;
+      border: 2px solid var(--accent); background: var(--bg);
+    }
+    .timeline-item h4 { font-size: 0.95rem; margin-bottom: 4px; }
+    .timeline-item p { font-size: 0.85rem; color: var(--text-dim); }
+
+    /* ═══════════════════════ PILL TABS ═══════════════════════ */
+    .pill-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+    .pill-tab { padding: 8px 16px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-dim); transition: all 0.2s; }
+    .pill-tab:hover, .pill-tab.active { border-color: var(--accent); color: var(--accent); background: rgba(56,189,248,0.06); }
+
+    /* ═══════════════════════ TOPIC-LAYER BOXES ═══════════════════════ */
+    .layer-box { border-radius: var(--radius); padding: 24px; margin-bottom: 16px; }
+    .layer-box h4 { margin-bottom: 10px; }
+    .layer-kafka { background: rgba(251,146,60,0.04); border: 1px solid rgba(251,146,60,0.15); }
+    .layer-redis { background: rgba(239,68,68,0.04); border: 1px solid rgba(239,68,68,0.12); }
+    .layer-mongo { background: rgba(52,211,153,0.04); border: 1px solid rgba(52,211,153,0.12); }
+    .layer-ws { background: rgba(56,189,248,0.04); border: 1px solid rgba(56,189,248,0.12); }
+
+    /* ═══════════════════════ ANIMATIONS ═══════════════════════ */
+    @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+    /* ═══════════════════════ RESPONSIVE ═══════════════════════ */
+    @media (max-width: 768px) {
+      h1 { font-size: 2rem; }
+      h2 { font-size: 1.5rem; }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .section { padding: 48px 0; }
+      .flow { flex-direction: column; }
+      .flow-arrow { transform: rotate(90deg); }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ══════════════ HERO ══════════════ -->
+<section class="hero" id="top">
+  <div class="hero-content">
+    <div class="hero-badge"><span class="dot"></span> System Design : Scale Chat</div>
+    <h1>Designing <span>ScaleChat</span></h1>
+    <p>
+      A deep dive into the High-Level Design, Low-Level Design, and system architecture of a production-grade real-time messaging platform — A Deep Dive.
+    </p>
+    <div class="hero-stack">
+      <span class="chip"><span class="c" style="background:var(--accent3)"></span>Node.js</span>
+      <span class="chip"><span class="c" style="background:var(--accent)"></span>React</span>
+      <span class="chip"><span class="c" style="background:var(--accent4)"></span>Apache Kafka</span>
+      <span class="chip"><span class="c" style="background:var(--danger)"></span>Redis</span>
+      <span class="chip"><span class="c" style="background:var(--mongo)"></span>MongoDB</span>
+      <span class="chip"><span class="c" style="background:var(--accent2)"></span>WebSockets</span>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ STICKY NAV ══════════════ -->
+<nav class="toc">
+  <div class="toc-inner">
+    <a href="#requirements">Requirements</a>
+    <a href="#hld">HLD Overview</a>
+    <a href="#components">Core Components</a>
+    <a href="#data-flow">Data Flows</a>
+    <a href="#database">Database Design</a>
+    <a href="#ws-protocol">WS Protocol</a>
+    <a href="#lld">LLD Deep Dive</a>
+    <a href="#security">Security</a>
+    <a href="#scaling">Scaling</a>
+    <a href="#tradeoffs">Trade-offs</a>
+    <a href="#frontend">Frontend</a>
+  </div>
+</nav>
+
+<!-- ══════════════ SECTION 1: REQUIREMENTS ══════════════ -->
+<section class="section" id="requirements">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 1</div>
+    <h2>Functional & Non-Functional Requirements</h2>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(52,211,153,0.1);">✅</div>
+          <h3>Functional Requirements</h3>
+        </div>
+        <ul>
+          <li><strong>User Authentication</strong> — Register, login, logout with secure session management</li>
+          <li><strong>1-on-1 Direct Messaging</strong> — Real-time text messaging between two users</li>
+          <li><strong>Group Chat</strong> — Multi-participant conversations with admin controls</li>
+          <li><strong>Typing Indicators</strong> — Real-time "User is typing…" across all participants</li>
+          <li><strong>Online Presence</strong> — Show which users are currently online with last-seen timestamps</li>
+          <li><strong>Message History</strong> — Paginated retrieval of historical messages</li>
+          <li><strong>Read Receipts</strong> — Track which users have read each message</li>
+          <li><strong>User Search</strong> — Find users by username to start conversations</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(56,189,248,0.1);">⚡</div>
+          <h3>Non-Functional Requirements</h3>
+        </div>
+        <ul>
+          <li><strong>Low Latency</strong> — Messages delivered in under 100ms within the same region</li>
+          <li><strong>Horizontal Scalability</strong> — Support adding more server instances without code changes</li>
+          <li><strong>High Availability</strong> — No single point of failure; graceful degradation</li>
+          <li><strong>Message Ordering</strong> — Messages within a conversation must appear in order</li>
+          <li><strong>Consistency</strong> — Eventual consistency is acceptable for presence, strong for messages</li>
+          <li><strong>Security</strong> — XSS-safe auth, rate limiting, input validation</li>
+          <li><strong>Graceful Shutdown</strong> — No data loss during deployments</li>
+        </ul>
+      </div>
+    </div>
+</section>
+
+<!-- ══════════════ SECTION 2: HLD ══════════════ -->
+<section class="section" id="hld">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 2</div>
+    <h2>High-Level Design (HLD)</h2>
+    <p>The 10,000-foot view. This is the first thing you draw on the whiteboard.</p>
+
+    <div class="diagram-wrap">
+      <img src="./scalechat_hld.png" alt="ScaleChat HLD Architecture Diagram" />
+      <div class="diagram-caption">High-Level Architecture — Event-Driven, Multi-Instance Chat System</div>
+    </div>
+
+    <h3 style="margin: 32px 0 16px;">The 6-Layer Architecture</h3>
+
+    <div class="grid-2">
+      <!-- Layer 1 -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(244,114,182,0.1);">🌐</div>
+          <h3>Layer 1: Client Layer</h3>
+        </div>
+        <p>React SPA using Vite, Tailwind CSS v4, Redux Toolkit. Communicates via two channels:</p>
+        <ul>
+          <li><strong>REST API (Axios)</strong> — Auth, fetching history, creating conversations, user search</li>
+          <li><strong>Native WebSocket</strong> — Real-time messaging, typing, presence events</li>
+        </ul>
+        <p style="margin-top:8px;"><code>httpOnly</code> cookies handle auth for both channels — the browser auto-sends cookies on WS upgrade requests.</p>
+      </div>
+
+      <!-- Layer 2 -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(56,189,248,0.1);">🔀</div>
+          <h3>Layer 2: Ingress & Routing</h3>
+        </div>
+        <p>Nginx reverse proxy serves as the single entry point:</p>
+        <ul>
+          <li>SSL termination (TLS 1.3 in production)</li>
+          <li>Routes <code>/api/*</code> → Express backend</li>
+          <li>Routes <code>/ws</code> → WebSocket upgrade</li>
+          <li>Sticky sessions ensure WS connections hit the same instance</li>
+          <li>Serves React static build files directly</li>
+        </ul>
+      </div>
+
+      <!-- Layer 3 -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(129,140,248,0.1);">⚙️</div>
+          <h3>Layer 3: Application Layer</h3>
+        </div>
+        <p>Auto-scaling Node.js cluster. Each instance runs:</p>
+        <ul>
+          <li><strong>Express REST API</strong> — Stateless request handling</li>
+          <li><strong>WebSocket Manager</strong> — In-memory <code>Map&lt;userId, Set&lt;ws&gt;&gt;</code> for local connections</li>
+          <li><strong>Kafka Producer</strong> — Publishes events to topic partitions</li>
+          <li><strong>Kafka Consumer</strong> — Subscribes to all topics, broadcasts to local WS clients</li>
+        </ul>
+      </div>
+
+      <!-- Layer 4 -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(251,146,60,0.1);">📨</div>
+          <h3>Layer 4: Event-Driven Backbone</h3>
+        </div>
+        <p>Apache Kafka with 3 topics:</p>
+        <ul>
+          <li><code>chat.messages</code> — New messages, message reads, deletions</li>
+          <li><code>chat.typing</code> — Typing start/stop events (ephemeral)</li>
+          <li><code>chat.presence</code> — Online/offline status changes</li>
+        </ul>
+        <p style="margin-top:8px;"><strong>Why Kafka?</strong> — Guarantees ordering within a partition (keyed by conversationId), supports replay, and decouples producers from consumers.</p>
+      </div>
+
+      <!-- Layer 5 -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(239,68,68,0.1);">⚡</div>
+          <h3>Layer 5: Caching & Ephemeral State</h3>
+        </div>
+        <p>Redis handles all volatile, high-speed data:</p>
+        <ul>
+          <li><strong>Presence:</strong> <code>SET presence:{userId} "online" EX 300</code> — TTL auto-expires offline</li>
+          <li><strong>Typing:</strong> <code>SET typing:{convId}:{userId} 1 EX 5</code> — Ephemeral, auto-clears</li>
+          <li><strong>Rate Limiting:</strong> Sliding window counters per IP/user</li>
+          <li><strong>Session Revocation:</strong> JWT blacklist check on every request</li>
+        </ul>
+      </div>
+
+      <!-- Layer 6 -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(52,211,153,0.1);">🗄️</div>
+          <h3>Layer 6: Persistent Storage</h3>
+        </div>
+        <p>MongoDB replica set with Mongoose ODM:</p>
+        <ul>
+          <li><strong>Users</strong> — Accounts, profiles, bcrypt-hashed passwords</li>
+          <li><strong>Conversations</strong> — Direct & group chats, participant arrays, lastMessage</li>
+          <li><strong>Messages</strong> — Indexed by <code>{conversationId, createdAt}</code> for efficient pagination</li>
+          <li><strong>Read Receipts</strong> — Sub-documents tracking per-user read timestamps</li>
+        </ul>
+      </div>
+    </div>
+</section>
+
+<!-- ══════════════ SECTION 3: CORE COMPONENTS ══════════════ -->
+<section class="section" id="components">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 3</div>
+    <h2>Core Component Deep Dive</h2>
+    <p>Let's zoom into each component and understand its responsibilities, internal design, and failure modes.</p>
+
+    <!-- WebSocket Manager -->
+    <div class="layer-box layer-ws">
+      <h4>🔌 WebSocket Manager — <code>wsServer.js</code></h4>
+      <p style="color:var(--text-dim);font-size:0.9rem;margin-bottom:16px;">The heart of real-time communication. Manages all active connections on this server instance.</p>
+
+      <div class="code-block">
+        <div class="code-header"><span>wsServer.js — Connection Management</span><span>Node.js</span></div>
+<pre><span class="cm">// In-memory connection registry</span>
+<span class="kw">const</span> clients = <span class="kw">new</span> <span class="type">Map</span>();  <span class="cm">// Map&lt;userId, Set&lt;WebSocket&gt;&gt;</span>
+
+<span class="cm">// On new WebSocket connection:</span>
+wss.<span class="fn">on</span>(<span class="str">'connection'</span>, <span class="kw">async</span> (ws, req) => {
+  <span class="cm">// 1. Extract JWT from httpOnly cookie</span>
+  <span class="kw">const</span> token = <span class="fn">parseCookies</span>(req.headers.cookie).<span class="str">jwt</span>;
+
+  <span class="cm">// 2. Verify token against Redis (not just JWT — checks revocation)</span>
+  <span class="kw">const</span> user = <span class="kw">await</span> <span class="fn">verifyToken</span>(token);
+
+  <span class="cm">// 3. Register connection in the Map</span>
+  <span class="kw">if</span> (!clients.<span class="fn">has</span>(userId)) clients.<span class="fn">set</span>(userId, <span class="kw">new</span> <span class="type">Set</span>());
+  clients.<span class="fn">get</span>(userId).<span class="fn">add</span>(ws);
+
+  <span class="cm">// 4. Set Redis presence with TTL</span>
+  <span class="kw">await</span> redisClient.<span class="fn">set</span>(<span class="str">`presence:${userId}`</span>, <span class="str">'online'</span>, <span class="str">'EX'</span>, <span class="num">300</span>);
+
+  <span class="cm">// 5. Publish USER_ONLINE event to Kafka</span>
+  <span class="kw">await</span> <span class="fn">publishEvent</span>(<span class="str">'chat.presence'</span>, userId, {
+    type: <span class="str">'USER_ONLINE'</span>, userId
+  });
+});</pre>
+      </div>
+
+      <div class="grid-2" style="margin-top:16px;">
+        <div>
+          <h4 style="color:var(--text);font-size:0.95rem;margin-bottom:8px;">Why Map&lt;userId, Set&lt;ws&gt;&gt;?</h4>
+          <ul style="list-style:none;padding:0;color:var(--text-dim);font-size:0.85rem;">
+            <li style="padding:3px 0;">• <strong>Map</strong> → O(1) lookup by userId</li>
+            <li style="padding:3px 0;">• <strong>Set</strong> → Supports multiple tabs/devices per user</li>
+            <li style="padding:3px 0;">• Automatic cleanup when Set becomes empty</li>
+          </ul>
+        </div>
+        <div>
+          <h4 style="color:var(--text);font-size:0.95rem;margin-bottom:8px;">Connection Lifecycle</h4>
+          <ul style="list-style:none;padding:0;color:var(--text-dim);font-size:0.85rem;">
+            <li style="padding:3px 0;">• Connect → Auth → Register → Set presence</li>
+            <li style="padding:3px 0;">• Message → Route to handler → Kafka → Broadcast</li>
+            <li style="padding:3px 0;">• Close → Remove from Set → Check if last → Offline event</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- Kafka Event System -->
+    <div class="layer-box layer-kafka">
+      <h4>📨 Kafka Event System — <code>wsHandler.js</code></h4>
+      <p style="color:var(--text-dim);font-size:0.9rem;margin-bottom:16px;">Every real-time event flows through Kafka. This is what enables horizontal scaling — any server instance can broadcast to its local clients.</p>
+
+      <div class="flow">
+        <div class="flow-node" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.3);">📱 Client sends SEND_MESSAGE</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(129,140,248,0.08);border-color:rgba(129,140,248,0.3);">⚙️ Handler saves to MongoDB</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(251,146,60,0.08);border-color:rgba(251,146,60,0.3);">📨 Publish to Kafka</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(52,211,153,0.08);border-color:rgba(52,211,153,0.3);">📡 All instances consume</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.3);">📱 Broadcast to local WS clients</div>
+      </div>
+
+      <div class="table-wrap" style="margin-top:16px;">
+        <table>
+          <thead>
+            <tr><th>Kafka Topic</th><th>Partition Key</th><th>Events</th><th>Ordering Guarantee</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>chat.messages</code></td>
+              <td><code>conversationId</code></td>
+              <td>NEW_MESSAGE, MESSAGE_READ, DELETE_MESSAGE</td>
+              <td><span class="tag tag-green">Per-conversation</span></td>
+            </tr>
+            <tr>
+              <td><code>chat.typing</code></td>
+              <td><code>conversationId</code></td>
+              <td>TYPING_START, TYPING_STOP</td>
+              <td><span class="tag tag-blue">Best-effort</span></td>
+            </tr>
+            <tr>
+              <td><code>chat.presence</code></td>
+              <td><code>userId</code></td>
+              <td>USER_ONLINE, USER_OFFLINE</td>
+              <td><span class="tag tag-purple">Per-user</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Redis -->
+    <div class="layer-box layer-redis">
+      <h4>⚡ Redis — Ephemeral State Layer</h4>
+      <p style="color:var(--text-dim);font-size:0.9rem;margin-bottom:16px;">Redis serves 4 critical purposes. Every operation is O(1) with sub-millisecond latency.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Purpose</th><th>Key Pattern</th><th>TTL</th><th>Data Type</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>🟢 Presence</td>
+              <td><code>presence:{userId}</code></td>
+              <td>30s (heartbeat refreshes every 25s)</td>
+              <td>String ("online")</td>
+            </tr>
+            <tr>
+              <td>✍️ Typing</td>
+              <td><code>typing:{convId}:{userId}</code></td>
+              <td>3s</td>
+              <td>String ("1")</td>
+            </tr>
+            <tr>
+              <td>🔑 Session</td>
+              <td><code>session:{userId}</code></td>
+              <td>7 days (matches JWT expiry)</td>
+              <td>String (JWT token)</td>
+            </tr>
+            <tr>
+              <td>🛡️ Rate Limiting</td>
+              <td><code>rl:{ip}:{endpoint}</code></td>
+              <td>Window size</td>
+              <td>Counter (INCR)</td>
+            </tr>
+            <tr>
+              <td>🔐 Session Blacklist</td>
+              <td><code>blacklist:{tokenId}</code></td>
+              <td>Matches JWT exp</td>
+              <td>String ("revoked")</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Middleware Pipeline -->
+    <div class="card" style="margin-top:24px;">
+      <h3 style="margin-bottom:12px;">🔗 Express Middleware Pipeline</h3>
+      <p style="color:var(--text-dim);font-size:0.88rem;margin-bottom:16px;">Every REST request passes through this composable chain:</p>
+      <div class="flow">
+        <div class="flow-node" style="background:rgba(129,140,248,0.08);border-color:rgba(129,140,248,0.3);">🛡️ Helmet (Security Headers)</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.3);">🌐 CORS</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(251,146,60,0.08);border-color:rgba(251,146,60,0.3);">🍪 Cookie Parser</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(239,68,68,0.08);border-color:rgba(239,68,68,0.3);">⚡ Rate Limiter</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(52,211,153,0.08);border-color:rgba(52,211,153,0.3);">🔐 Auth (protect)</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(244,114,182,0.08);border-color:rgba(244,114,182,0.3);">✅ Zod Validate</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.3);">📋 Controller</div>
+      </div>
+      <div class="table-wrap" style="margin-top:16px;">
+        <table>
+          <thead><tr><th>Middleware</th><th>Purpose</th><th>Failure Behavior</th></tr></thead>
+          <tbody>
+            <tr><td><code>helmet()</code></td><td>Sets 11+ security headers (X-Frame-Options, CSP, etc.)</td><td>N/A — always succeeds</td></tr>
+            <tr><td><code>cors()</code></td><td>Origin whitelist from <code>CLIENT_URL</code>, credentials: true</td><td>403 for disallowed origins</td></tr>
+            <tr><td><code>rateLimiter</code></td><td>Redis INCR + EXPIRE sliding window</td><td>429 Too Many Requests. On Redis failure → <strong>fails open</strong> (next())</td></tr>
+            <tr><td><code>protect</code></td><td>JWT from cookie/header → Redis session check → load user</td><td>401 Unauthorized</td></tr>
+            <tr><td><code>validate(schema)</code></td><td>Zod schema validation, replaces req.body with parsed data</td><td>400 with field-level errors</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Complete API Routes -->
+    <div class="card" style="margin-top:20px;">
+      <h3 style="margin-bottom:12px;">📡 Complete REST API Routes</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Method</th><th>Endpoint</th><th>Middleware</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><span class="tag tag-green">POST</span></td><td><code>/api/auth/register</code></td><td>authLimiter (10/min)</td><td>Create account, set JWT cookie</td></tr>
+            <tr><td><span class="tag tag-green">POST</span></td><td><code>/api/auth/login</code></td><td>authLimiter</td><td>Authenticate, set JWT cookie</td></tr>
+            <tr><td><span class="tag tag-green">POST</span></td><td><code>/api/auth/logout</code></td><td>protect, apiLimiter</td><td>Revoke session in Redis, clear cookie</td></tr>
+            <tr><td><span class="tag tag-blue">GET</span></td><td><code>/api/auth/me</code></td><td>protect, apiLimiter</td><td>Get current user profile</td></tr>
+            <tr><td><span class="tag tag-blue">GET</span></td><td><code>/api/conversations/</code></td><td>protect, apiLimiter (120/min)</td><td>List user's conversations</td></tr>
+            <tr><td><span class="tag tag-green">POST</span></td><td><code>/api/conversations/direct</code></td><td>protect, apiLimiter</td><td>Find or create 1-on-1 chat</td></tr>
+            <tr><td><span class="tag tag-green">POST</span></td><td><code>/api/conversations/group</code></td><td>protect, apiLimiter, validate</td><td>Create group chat</td></tr>
+            <tr><td><span class="tag tag-blue">GET</span></td><td><code>/api/messages/:convId</code></td><td>protect, apiLimiter</td><td>Paginated message history</td></tr>
+            <tr><td><span class="tag tag-green">POST</span></td><td><code>/api/messages/:convId</code></td><td>protect, messageLimiter (30/10s)</td><td>Send message (REST fallback)</td></tr>
+            <tr><td><span class="tag tag-blue">GET</span></td><td><code>/api/users/search?q=</code></td><td>protect, apiLimiter</td><td>Search users by username</td></tr>
+            <tr><td><span class="tag tag-purple">PATCH</span></td><td><code>/api/users/me</code></td><td>protect, apiLimiter, validate</td><td>Update profile (username/avatar)</td></tr>
+            <tr><td><span class="tag tag-blue">GET</span></td><td><code>/health</code></td><td>—</td><td>Health check → { status, uptime }</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+</section>
+
+<!-- ══════════════ SECTION 4: DATA FLOWS ══════════════ -->
+<section class="section" id="data-flow">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 4</div>
+    <h2>Critical Data Flows</h2>
+    <!-- Flow 1: Send Message -->
+    <div class="card">
+      <h3 style="margin-bottom:16px;">📤 Flow 1: Sending a Message</h3>
+      <div class="timeline">
+        <div class="timeline-item">
+          <h4>1. Client → WebSocket</h4>
+          <p>Client sends <code>{ type: "SEND_MESSAGE", conversationId, content }</code> over WS. If WS is disconnected, falls back to <code>POST /api/messages/:conversationId</code>.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>2. Server → Validate & Persist</h4>
+          <p>WS handler verifies user is a participant of the conversation, then calls <code>Message.create()</code> in MongoDB. The sender field is populated via <code>.populate('sender', 'username avatar')</code>.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>3. Server → Acknowledge Sender</h4>
+          <p>Immediately sends <code>MESSAGE_ACK</code> back to the sender's WS connection. This gives instant UI feedback before Kafka processes.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>4. Server → Publish to Kafka</h4>
+          <p>Publishes <code>NEW_MESSAGE</code> event to <code>chat.messages</code> topic, partitioned by <code>conversationId</code>. This ensures message ordering per conversation.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>5. Kafka → All Server Instances</h4>
+          <p>Every backend instance's Kafka consumer receives the event. Each instance looks up the conversation's participants in its local <code>clients</code> Map and sends the message to connected sockets.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>6. Conversation Updated</h4>
+          <p>The conversation's <code>lastMessage</code> and <code>lastActivity</code> fields are updated in MongoDB for sidebar display.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Flow 2: Auth -->
+    <div class="card">
+      <h3 style="margin-bottom:16px;">🔐 Flow 2: Authentication</h3>
+      <div class="timeline">
+        <div class="timeline-item">
+          <h4>1. User submits login form</h4>
+          <p><code>POST /api/auth/login</code> with <code>{ email, password }</code>.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>2. Server validates credentials</h4>
+          <p>Fetches user from MongoDB, compares password using <code>bcrypt.compare()</code> (constant-time to prevent timing attacks).</p>
+        </div>
+        <div class="timeline-item">
+          <h4>3. JWT issued as httpOnly cookie</h4>
+          <p><code>jwt.sign({ id: user._id }, SECRET, { expiresIn: "7d" })</code>. Cookie flags: <code>httpOnly</code>, <code>secure</code> (prod), <code>sameSite: 'strict'</code>.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>4. WebSocket upgrade uses same cookie</h4>
+          <p>When the frontend opens <code>new WebSocket('ws://...')</code>, the browser auto-includes cookies. No token in URL = no leakage in server logs.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>5. Logout = instant global revocation</h4>
+          <p>On logout, the JWT is added to a Redis blacklist. Every subsequent request checks Redis before trusting the JWT, enabling instant session kill across all devices.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Flow 3: Presence -->
+    <div class="card">
+      <h3 style="margin-bottom:16px;">🟢 Flow 3: Online Presence</h3>
+      <div class="flow">
+        <div class="flow-node" style="background:rgba(52,211,153,0.08);border-color:rgba(52,211,153,0.3);">WS Connected</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(239,68,68,0.08);border-color:rgba(239,68,68,0.3);">Redis SET presence EX 300</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(251,146,60,0.08);border-color:rgba(251,146,60,0.3);">Kafka USER_ONLINE</div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-node" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.3);">All clients updated</div>
+      </div>
+      <p style="color:var(--text-dim);font-size:0.88rem;margin-top:12px;">
+        <p><strong>Key insight:</strong> The WS server pings every 25s and refreshes the presence TTL (30s) each time. If the server crashes without sending USER_OFFLINE, the presence key auto-expires in 30 seconds — a tight window. The WS close event also proactively deletes the key and publishes USER_OFFLINE to Kafka.</p>
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ SECTION 5: DATABASE ══════════════ -->
+<section class="section" id="database">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 5</div>
+    <h2>Database Design (LLD)</h2>
+    <p>MongoDB document models — optimized for chat access patterns.</p>
+
+    <div class="diagram-wrap">
+      <img src="./scalechat_schema.png" alt="ScaleChat Database Schema — ER Diagram" />
+      <div class="diagram-caption">Entity-Relationship Diagram — 4 Collections: User, Conversation, Message, ReadReceipt</div>
+    </div>
+
+    <!-- Schema details -->
+    <div class="grid-2" style="margin-top:24px;">
+      <div class="card">
+        <h3 style="margin-bottom:12px;">👤 User Schema</h3>
+        <div class="code-block">
+          <div class="code-header"><span>User Model</span><span>Mongoose</span></div>
+<pre>{
+  _id:       <span class="type">ObjectId</span>,
+  username:  <span class="type">String</span>  <span class="cm">// unique, indexed</span>
+  email:     <span class="type">String</span>  <span class="cm">// unique, indexed</span>
+  password:  <span class="type">String</span>  <span class="cm">// bcrypt hash, select:false</span>
+  avatar:    <span class="type">String</span>,
+  isOnline:  <span class="type">Boolean</span>,
+  lastSeen:  <span class="type">Date</span>
+}</pre>
+        </div>
+        <p><strong>Design decision:</strong> <code>password</code> has <code>select: false</code> — never included in queries unless explicitly requested. Prevents accidental leakage.</p>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">💬 Conversation Schema</h3>
+        <div class="code-block">
+          <div class="code-header"><span>Conversation Model</span><span>Mongoose</span></div>
+<pre>{
+  _id:          <span class="type">ObjectId</span>,
+  type:         <span class="str">'direct'</span> | <span class="str">'group'</span>,
+  name:         <span class="type">String</span>,     <span class="cm">// group name</span>
+  admin:        <span class="type">Ref:User</span>,
+  participants: [<span class="type">Ref:User</span>], <span class="cm">// indexed</span>
+  lastMessage:  <span class="type">Ref:Message</span>,
+  lastActivity: <span class="type">Date</span>       <span class="cm">// for sorting</span>
+}</pre>
+        </div>
+        <p><strong>Why <code>lastMessage</code> denormalization?</strong> Avoids an expensive aggregation pipeline every time the sidebar loads. One read vs. N reads.</p>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">📨 Message Schema</h3>
+        <div class="code-block">
+          <div class="code-header"><span>Message Model</span><span>Mongoose</span></div>
+<pre>{
+  _id:            <span class="type">ObjectId</span>,
+  conversationId: <span class="type">Ref:Conversation</span>,
+  sender:         <span class="type">Ref:User</span>,
+  content:        <span class="type">String</span>,
+  type:           <span class="str">'text'</span>|<span class="str">'image'</span>|<span class="str">'file'</span>|<span class="str">'system'</span>,
+  isDeleted:      <span class="type">Boolean</span>,
+  readBy:         [{ user: <span class="type">Ref:User</span>, readAt: <span class="type">Date</span> }],
+  createdAt:      <span class="type">Date</span> <span class="cm">// auto, indexed</span>
+}
+<span class="cm">// Compound index: { conversationId: 1, createdAt: -1 }</span></pre>
+        </div>
+        <p><strong>Critical index:</strong> <code>{conversationId: 1, createdAt: -1}</code> — This compound index serves the primary query pattern: "Get the latest 30 messages for this conversation." Without it, every page load would be a full collection scan.</p>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">📊 Query Pattern Analysis</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Query</th><th>Frequency</th><th>Index Used</th><th>Complexity</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Get messages for conversation (paginated)</td>
+                <td><span class="tag tag-red">Very High</span></td>
+                <td><code>{conversationId, createdAt}</code></td>
+                <td>O(log n + k)</td>
+              </tr>
+              <tr>
+                <td>Get user's conversations</td>
+                <td><span class="tag tag-orange">High</span></td>
+                <td><code>{participants}</code></td>
+                <td>O(log n)</td>
+              </tr>
+              <tr>
+                <td>Search users by username</td>
+                <td><span class="tag tag-blue">Medium</span></td>
+                <td><code>{username}</code> (text/regex)</td>
+                <td>O(log n)</td>
+              </tr>
+              <tr>
+                <td>Create new message</td>
+                <td><span class="tag tag-red">Very High</span></td>
+                <td>N/A (write)</td>
+                <td>O(log n) insert</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+</section>
+
+<!-- ══════════════ SECTION 6: WS PROTOCOL ══════════════ -->
+<section class="section" id="ws-protocol">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 6</div>
+    <h2>WebSocket Protocol Design</h2>
+    <p>The contract between client and server. Every message is a JSON envelope with <code>type</code> and payload.</p>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-bottom:12px;">📤 Client → Server Events</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Event</th><th>Payload</th></tr></thead>
+            <tbody>
+              <tr><td><code>SEND_MESSAGE</code></td><td><code>{ conversationId, content, type }</code></td></tr>
+              <tr><td><code>MESSAGE_READ</code></td><td><code>{ messageId, conversationId }</code></td></tr>
+              <tr><td><code>DELETE_MESSAGE</code></td><td><code>{ messageId }</code></td></tr>
+              <tr><td><code>TYPING_START</code></td><td><code>{ conversationId }</code></td></tr>
+              <tr><td><code>TYPING_STOP</code></td><td><code>{ conversationId }</code></td></tr>
+              <tr><td><code>GET_PRESENCE</code></td><td><code>{ userIds: [...] }</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">📥 Server → Client Events</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Event</th><th>Source</th></tr></thead>
+            <tbody>
+              <tr><td><code>NEW_MESSAGE</code></td><td><span class="tag tag-orange">Kafka broadcast</span></td></tr>
+              <tr><td><code>MESSAGE_ACK</code></td><td><span class="tag tag-blue">Direct reply</span></td></tr>
+              <tr><td><code>TYPING_START/STOP</code></td><td><span class="tag tag-orange">Kafka broadcast</span></td></tr>
+              <tr><td><code>USER_ONLINE</code></td><td><span class="tag tag-orange">Kafka broadcast</span></td></tr>
+              <tr><td><code>USER_OFFLINE</code></td><td><span class="tag tag-orange">Kafka broadcast</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="warn">
+      <div class="warn-label">⚠️ Deduplication Strategy</div>
+      <p style="color:var(--text-dim);font-size:0.88rem;">When a user sends a message, they receive it <strong>twice</strong>: once as <code>MESSAGE_ACK</code> (direct) and once as <code>NEW_MESSAGE</code> (via Kafka). The frontend deduplicates using <code>String(msg._id)</code> comparison in the Redux reducer — if a message with the same <code>_id</code> exists, the second one is silently dropped.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ SECTION 7: LLD ══════════════ -->
+<section class="section" id="lld">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 7</div>
+    <h2>Low-Level Design (LLD)</h2>
+    <p>Class-level and function-level design patterns used in the codebase.</p>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(129,140,248,0.1);">🏗️</div>
+          <h3>Design Patterns</h3>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Pattern</th><th>Where</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td><span class="tag tag-purple">Singleton</span></td><td>WebSocketManager (frontend)</td><td>One WS connection per app instance</td></tr>
+              <tr><td><span class="tag tag-blue">Observer/Pub-Sub</span></td><td>Kafka topics + WS event listeners</td><td>Decouple event producers from consumers</td></tr>
+              <tr><td><span class="tag tag-green">Strategy</span></td><td>WS message handlers</td><td>Route events to handler functions by type</td></tr>
+              <tr><td><span class="tag tag-orange">Repository</span></td><td>Service layer</td><td>Abstract DB operations from controllers</td></tr>
+              <tr><td><span class="tag tag-pink">Middleware Chain</span></td><td>Express + WS auth</td><td>Composable request pipeline (auth → validate → handle)</td></tr>
+              <tr><td><span class="tag tag-red">Circuit Breaker</span></td><td>WS reconnect logic</td><td>Exponential backoff prevents server flood on outage</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-icon" style="background:rgba(52,211,153,0.1);">📁</div>
+          <h3>Backend File Architecture</h3>
+        </div>
+        <div class="code-block">
+          <div class="code-header"><span>Project Structure</span><span>Node.js</span></div>
+<pre>chat-backend/
+├── server.js              <span class="cm"># Entry + graceful shutdown</span>
+├── src/
+│   ├── app.js             <span class="cm"># Express config</span>
+│   ├── config/
+│   │   ├── db.js          <span class="cm"># MongoDB connection</span>
+│   │   ├── kafka.js       <span class="cm"># Kafka producer + consumer</span>
+│   │   └── redis.js       <span class="cm"># Redis clients (main + sub)</span>
+│   ├── middleware/
+│   │   ├── auth.middleware.js
+│   │   ├── rateLimit.middleware.js
+│   │   └── validate.middleware.js
+│   ├── models/
+│   │   ├── User.js
+│   │   ├── Conversation.js
+│   │   └── Message.js
+│   ├── routes/            <span class="cm"># Express routes</span>
+│   ├── controllers/       <span class="cm"># Request handlers</span>
+│   ├── services/          <span class="cm"># Business logic</span>
+│   └── websocket/
+│       ├── wsServer.js    <span class="cm"># WS server + connection mgmt</span>
+│       ├── wsHandler.js   <span class="cm"># Event router + Kafka consumer</span>
+│       └── handlers/      <span class="cm"># Individual event handlers</span></pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- Rate Limiter deep dive -->
+    <div class="card">
+      <h3 style="margin-bottom:12px;">🛡️ Rate Limiter — Redis Sliding Window</h3>
+      <div class="code-block">
+        <div class="code-header"><span>rateLimit.middleware.js — Simplified</span><span>Node.js</span></div>
+<pre><span class="kw">const</span> <span class="fn">rateLimit</span> = (maxRequests, windowSec) => <span class="kw">async</span> (req, res, next) => {
+  <span class="kw">const</span> key = <span class="str">`rl:${req.ip}:${req.path}`</span>;
+  <span class="kw">const</span> current = <span class="kw">await</span> redis.<span class="fn">incr</span>(key);
+
+  <span class="kw">if</span> (current === <span class="num">1</span>) {
+    <span class="kw">await</span> redis.<span class="fn">expire</span>(key, windowSec); <span class="cm">// Set window on first request</span>
+  }
+
+  <span class="kw">if</span> (current > maxRequests) {
+    <span class="kw">return</span> res.<span class="fn">status</span>(<span class="num">429</span>).<span class="fn">json</span>({ error: <span class="str">'Rate limit exceeded'</span> });
+  }
+
+  next();
+};</pre>
+      </div>
+      <p style="color:var(--text-dim);font-size:0.88rem;margin-top:8px;"><strong>Why Redis for rate limiting?</strong> — Atomic INCR + EXPIRE guarantees no race conditions. Works across all server instances (shared state). A local in-memory counter would reset on restart and not work across multiple instances.</p>
+      <div class="table-wrap" style="margin-top:12px;">
+        <table>
+          <thead><tr><th>Limiter</th><th>Max Requests</th><th>Window</th><th>Applied To</th></tr></thead>
+          <tbody>
+            <tr><td><code>authLimiter</code></td><td>10</td><td>1 minute</td><td>/api/auth/register, /api/auth/login</td></tr>
+            <tr><td><code>apiLimiter</code></td><td>120</td><td>1 minute</td><td>All other API routes</td></tr>
+            <tr><td><code>messageLimiter</code></td><td>30</td><td>10 seconds</td><td>POST /api/messages/:id</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Graceful Shutdown -->
+    <div class="card">
+      <h3 style="margin-bottom:12px;">🔄 Graceful Shutdown Sequence</h3>
+      <div class="timeline">
+        <div class="timeline-item">
+          <h4>1. Catch SIGTERM / SIGINT</h4>
+          <p>Triggered by <code>docker stop</code>, Kubernetes pod termination, or Ctrl+C.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>2. Stop accepting new connections</h4>
+          <p>Close HTTP server and WS server listeners — existing connections stay alive.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>3. Flush Kafka producer</h4>
+          <p>Wait for all in-flight messages to be acknowledged by the broker.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>4. Disconnect Kafka consumer</h4>
+          <p>Commit offsets and leave the consumer group cleanly — prevents rebalance storms.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>5. Close Redis connections</h4>
+          <p>Gracefully disconnect both the main client and subscriber client.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>6. Close MongoDB connection</h4>
+          <p>Wait for pending writes to complete, then disconnect.</p>
+        </div>
+        <div class="timeline-item">
+          <h4>7. Process exits cleanly (code 0)</h4>
+          <p>No zombie processes, no data corruption, no orphaned locks.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ SECTION 8: SECURITY ══════════════ -->
+<section class="section" id="security">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 8</div>
+    <h2>Security Architecture</h2>
+    <p>Defense-in-depth: multiple layers of protection against common attack vectors.</p>
+
+    <div class="grid-3">
+      <div class="card">
+        <h4 style="margin-bottom:8px;">🔐 Authentication</h4>
+        <ul>
+          <li>JWT in <code>httpOnly</code> cookie — immune to XSS</li>
+          <li><code>sameSite: 'strict'</code> — CSRF protection</li>
+          <li><code>secure: true</code> in production (HTTPS only)</li>
+          <li>Redis-backed revocation on logout</li>
+          <li>bcrypt with 12 salt rounds</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4 style="margin-bottom:8px;">🛡️ Input Validation</h4>
+        <ul>
+          <li>Zod schemas validate all REST payloads</li>
+          <li>WS payloads validated before handler dispatch</li>
+          <li>MongoDB ObjectId validation on route params</li>
+          <li>HTML sanitization on message content</li>
+          <li>Helmet.js security headers</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4 style="margin-bottom:8px;">⚡ Rate Limiting</h4>
+        <ul>
+          <li>Redis sliding window per IP + endpoint</li>
+          <li>Auth endpoints: 10 req / 15 min</li>
+          <li>API endpoints: 100 req / min</li>
+          <li>WS messages: throttled on client side</li>
+          <li>429 response with retry-after header</li>
+        </ul>
+      </div>
+    </div>
+</section>
+
+<!-- ══════════════ SECTION 9: SCALING ══════════════ -->
+<section class="section" id="scaling">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 9</div>
+    <h2>Scaling Strategies</h2>
+    <p>How this architecture handles growing from 100 users to 10 million.</p>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-bottom:12px;">🔄 Horizontal Scaling</h3>
+        <p><strong>Current:</strong> Single-instance handles ~10K concurrent WS connections.</p>
+        <p><strong>To scale:</strong></p>
+        <ul>
+          <li>Add more Node.js instances behind the load balancer</li>
+          <li>Kafka automatically distributes messages to all consumer group members</li>
+          <li>Redis is shared — presence and rate limits work across instances</li>
+          <li>Sticky sessions (IP hash) ensure WS reconnects hit the same server</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:12px;">📊 Database Scaling</h3>
+        <p><strong>Strategy:</strong></p>
+        <ul>
+          <li><strong>Sharding key:</strong> <code>conversationId</code> — all messages for a chat live on one shard</li>
+          <li><strong>Read replicas:</strong> Route message history reads to secondaries</li>
+          <li><strong>TTL index:</strong> Auto-delete messages older than N days (compliance)</li>
+          <li><strong>Capped collections:</strong> For typing/presence event logs</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:12px;">📨 Kafka Scaling</h3>
+        <ul>
+          <li><strong>Increase partitions:</strong> More partitions = more parallel consumers</li>
+          <li><strong>Partition key = conversationId:</strong> Guarantees message ordering per chat</li>
+          <li><strong>Consumer groups:</strong> Each server instance is a consumer in the same group</li>
+          <li><strong>Retention:</strong> 7-day retention for replay capability</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:12px;">📈 Capacity Estimation</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metric</th><th>Value</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Avg message size</td><td>~500 bytes</td><td>JSON with metadata</td></tr>
+              <tr><td>Messages/day (1M users)</td><td>~50M</td><td>50 msgs/user/day avg</td></tr>
+              <tr><td>Storage/day</td><td>~25 GB</td><td>50M × 500B</td></tr>
+              <tr><td>WS connections/instance</td><td>~10K</td><td>Node.js single-threaded limit</td></tr>
+              <tr><td>Kafka throughput</td><td>100K msg/sec</td><td>Per partition</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ SECTION 10: TRADEOFFS ══════════════ -->
+<section class="section" id="tradeoffs">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 10</div>
+    <h2>Trade-offs & Design Decisions</h2>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-bottom:12px;">WebSocket vs. Long Polling vs. SSE</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Approach</th><th>Latency</th><th>Bi-directional</th><th>Scalability</th></tr></thead>
+            <tbody>
+              <tr><td><strong>WebSocket ✅</strong></td><td><span class="tag tag-green">~10ms</span></td><td>Yes</td><td>~10K/instance</td></tr>
+              <tr><td>Long Polling</td><td><span class="tag tag-orange">~500ms</span></td><td>Simulated</td><td>Poor (HTTP overhead)</td></tr>
+              <tr><td>SSE</td><td><span class="tag tag-blue">~50ms</span></td><td>Server→Client only</td><td>Good but one-way</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:0.85rem;color:var(--text-dim);margin-top:8px;"><strong>Decision:</strong> Chat requires full-duplex (client sends messages too), so WebSocket is the only correct choice.</p>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">Kafka vs. Redis Pub/Sub</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Feature</th><th>Kafka ✅</th><th>Redis Pub/Sub</th></tr></thead>
+            <tbody>
+              <tr><td>Message persistence</td><td><span class="tag tag-green">Yes (7d)</span></td><td><span class="tag tag-red">No</span></td></tr>
+              <tr><td>Ordering guarantee</td><td><span class="tag tag-green">Per-partition</span></td><td><span class="tag tag-red">None</span></td></tr>
+              <tr><td>Replay capability</td><td><span class="tag tag-green">Yes</span></td><td><span class="tag tag-red">No</span></td></tr>
+              <tr><td>Latency</td><td><span class="tag tag-orange">~5ms</span></td><td><span class="tag tag-green">~1ms</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:0.85rem;color:var(--text-dim);margin-top:8px;"><strong>Decision:</strong> Message ordering and durability are critical for chat. The 4ms extra latency is negligible for UX. Kafka's consumer group semantics also simplify multi-instance broadcasting.</p>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">MongoDB vs. PostgreSQL</h3>
+        <p style="font-size:0.85rem;color:var(--text-dim);">
+          <strong>MongoDB wins for chat because:</strong> Schema flexibility (message types evolve), natural document nesting (readBy arrays), horizontal sharding by conversationId matches access patterns. PostgreSQL would be better for transactional systems (e-commerce, banking) but adds unnecessary complexity here.
+        </p>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">Cookie Auth vs. Token in URL</h3>
+        <p style="font-size:0.85rem;color:var(--text-dim);">
+          Many tutorials pass JWT as <code>ws://host?token=JWT</code>. This is <strong>insecure</strong> — the token appears in server access logs, browser history, and referrer headers. Using <code>httpOnly</code> cookies keeps the token invisible to JavaScript and logs. The browser automatically includes it on WS upgrade requests to the same origin.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ SECTION 11: FRONTEND ══════════════ -->
+<section class="section" id="frontend">
+  <div class="container">
+    <div class="section-label"><span class="line"></span>Chapter 11</div>
+    <h2>Frontend Architecture</h2>
+    <p>React application state management, WebSocket integration, and performance optimizations.</p>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-bottom:12px;">🏪 Redux State Shape</h3>
+        <div class="code-block">
+          <div class="code-header"><span>store structure</span><span>Redux Toolkit</span></div>
+<pre>{
+  auth: {
+    user:        <span class="type">User | null</span>,
+    status:      <span class="str">'idle'</span> | <span class="str">'loading'</span> | <span class="str">'succeeded'</span>,
+    initialized: <span class="type">boolean</span>,
+    error:       <span class="type">string | null</span>
+  },
+  chat: {
+    conversations:      <span class="type">Conversation[]</span>,
+    activeConversationId: <span class="type">string | null</span>,
+    messages:           <span class="type">{ [convId]: Message[] }</span>,
+    pagination:         <span class="type">{ [convId]: PaginationInfo }</span>,
+    typingUsers:        <span class="type">{ [convId]: { [userId]: name } }</span>,
+    onlineUsers:        <span class="type">{ [userId]: boolean }</span>,
+    searchResults:      <span class="type">User[]</span>
+  }
+}</pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">🔌 WebSocket Manager (Singleton)</h3>
+        <div class="code-block">
+          <div class="code-header"><span>websocket.js — Reconnection Logic</span><span>JavaScript</span></div>
+<pre><span class="kw">class</span> <span class="type">WebSocketManager</span> {
+  maxReconnectAttempts = <span class="num">20</span>;
+  baseDelay = <span class="num">1000</span>;  <span class="cm">// 1 second</span>
+  maxDelay = <span class="num">30000</span>;  <span class="cm">// 30 seconds</span>
+
+  <span class="fn">reconnect</span>() {
+    <span class="cm">// Exponential backoff: 1s → 2s → 4s → 8s → ... → 30s cap</span>
+    <span class="kw">const</span> delay = Math.<span class="fn">min</span>(
+      <span class="kw">this</span>.baseDelay * Math.<span class="fn">pow</span>(<span class="num">2</span>, <span class="kw">this</span>.reconnectAttempts),
+      <span class="kw">this</span>.maxDelay
+    );
+    setTimeout(() => <span class="kw">this</span>.<span class="fn">connect</span>(), delay);
+  }
+}</pre>
+        </div>
+        <p style="font-size:0.85rem;color:var(--text-dim);margin-top:8px;">Exponential backoff prevents thundering herd — if 10K clients disconnect simultaneously (server restart), they don't all reconnect at the same instant.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-bottom:12px;">⚡ Performance Optimizations</h3>
+      <div class="grid-3" style="margin-top:12px;">
+        <div>
+          <h4 style="font-size:0.9rem;color:var(--accent);">Rendering</h4>
+          <ul style="font-size:0.82rem;">
+            <li><code>React.memo</code> on all leaf components</li>
+            <li><code>useMemo</code> for computed display data</li>
+            <li><code>useCallback</code> for event handlers</li>
+          </ul>
+        </div>
+        <div>
+          <h4 style="font-size:0.9rem;color:var(--accent3);">Data</h4>
+          <ul style="font-size:0.82rem;">
+            <li>Messages normalized by conversationId</li>
+            <li>Deduplication by <code>String(_id)</code></li>
+            <li>Skeleton loading states</li>
+          </ul>
+        </div>
+        <div>
+          <h4 style="font-size:0.9rem;color:var(--accent4);">UX</h4>
+          <ul style="font-size:0.82rem;">
+            <li>Debounced search (300ms)</li>
+            <li>Typing auto-stop (1s timeout)</li>
+            <li>Infinite scroll with scroll-position preservation</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+
+
+<!-- ══════════════ FOOTER ══════════════ -->
+<footer style="text-align:center;padding:48px 24px;border-top:1px solid var(--border);">
+  <p style="font-size:0.9rem;color:var(--text-muted);">
+    CHAT APPLICATION SYSTEM DESIGN<br>
+    <span style="font-size:0.8rem;">ScaleChat — React • Node.js • Kafka • Redis • MongoDB • WebSockets</span>
+  </p>
+</footer>
+
+<!-- ══════════════ SCROLL SPY ══════════════ -->
+<script>
+  // Active nav highlighting
+  const sections = document.querySelectorAll('.section');
+  const navLinks = document.querySelectorAll('.toc a');
+
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        navLinks.forEach(link => {
+          link.classList.toggle('active', link.getAttribute('href') === '#' + entry.target.id);
+        });
+      }
+    });
+  }, { rootMargin: '-20% 0px -80% 0px' });
+
+  sections.forEach(section => observer.observe(section));
+</script>
+
+</body>
+</html>
